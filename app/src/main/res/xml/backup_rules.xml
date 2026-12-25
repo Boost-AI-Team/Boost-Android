@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tokens live in a Keystore-backed EncryptedSharedPreferences: never leave the device. -->
+<full-backup-content>
+    <exclude
+        domain="sharedpref"
+        path="boost_secure.xml" />
+    <exclude
+        domain="sharedpref"
+        path="." />
+</full-backup-content>
