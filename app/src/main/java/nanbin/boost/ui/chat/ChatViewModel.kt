@@ -96,6 +96,16 @@ sealed interface ChatItem {
 enum class ConnectionState { IDLE, SYNCING, REPLAYING, LIVE, RECONNECTING, INTERRUPTED, AUTH_INVALID }
 
 /**
+ * v2.4.1: running flag after a durable event. Only the two turn boundaries
+ * change it; other durable events keep the current state.
+ */
+internal fun runningAfterDurableEvent(current: Boolean, type: String): Boolean = when (type) {
+    "turn.started" -> true
+    "turn.ended" -> false
+    else -> current
+}
+
+/**
  * PROTOCOL 10: the event stream of one session.
  *
  * The durable events are the authority, the streaming deltas are a display
@@ -345,7 +355,17 @@ class ChatViewModel(
         applyEvent(items, frame.event)
         lastSeq = if (frameSeq > 0) frameSeq else lastSeq
         cursor = frame.id
-        _state.update { it.copy(items = items) }
+        // v2.4.0: the live running flag (used to show/hide the stop button) is
+        // derived from durable turn boundaries; ready/history snapshots cover
+        // the state before the first frame arrives on this connection.
+        val boundary = frame.event.type == "turn.started" || frame.event.type == "turn.ended"
+        val running = runningAfterDurableEvent(_state.value.runtime.running, frame.event.type)
+        _state.update { state ->
+            state.copy(
+                items = items,
+                runtime = if (boundary) state.runtime.copy(running = running) else state.runtime,
+            )
+        }
         container.eventsStore.commit(hubId, sessionId, epoch, lastSeq, frame.id, listOf(frame.event))
     }
 

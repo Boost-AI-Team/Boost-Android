@@ -1,5 +1,9 @@
 package nanbin.boost.ui.settings
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -50,6 +54,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     var accentMode by remember { mutableStateOf("mono") }
     var collapseDetails by remember { mutableStateOf(true) }
     var fileKeepDirectory by remember { mutableStateOf(false) }
+    var notificationsEnabled by remember { mutableStateOf(true) }
     var notice by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -61,6 +66,26 @@ fun SettingsScreen(onBack: () -> Unit) {
         accentMode = runCatching { store.accentMode() }.getOrDefault("mono")
         collapseDetails = runCatching { store.collapseDetails() }.getOrDefault(true)
         fileKeepDirectory = runCatching { store.fileKeepDirectory() }.getOrDefault(false)
+        notificationsEnabled = runCatching { store.notificationsEnabled() }.getOrDefault(true)
+    }
+
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notice = if (granted) "已允许 Boost 发送系统通知" else "系统通知权限未开启：可在系统设置中允许 Boost 的通知"
+    }
+
+    fun toggleNotifications(value: Boolean) {
+        notificationsEnabled = value
+        scope.launch {
+            runCatching { store.setNotificationsEnabled(value) }
+                .onSuccess {
+                    notice = if (value) "已开启通知：对话结束、权限申请、文件传输和提问都会提醒" else "已关闭通知，不再提醒"
+                    error = null
+                }
+                .onFailure { error = "通知设置保存失败" }
+        }
+        if (value && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
     }
 
     fun saveName() {
@@ -239,12 +264,29 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
 
             OutlinedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("通知", style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("是否通知", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "开启后，电脑端的一轮对话结束（由电脑 AI 概括要点）、申请权限、发送文件、智能体提问都会发来通知。电脑需与手机保持配对；关闭后不再提醒。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = notificationsEnabled, onCheckedChange = { toggleNotifications(it) })
+                    }
+                }
+            }
+
+            OutlinedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("关于", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(2.dp))
                     Text("Boost Connecter Android", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        "版本 2.0.0 · 协议 v2.0.0",
+                        "版本 2.4.1 · 协议 v2.4.0",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )

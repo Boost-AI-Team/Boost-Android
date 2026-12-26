@@ -46,6 +46,7 @@ class SessionListViewModel(
                 val client = container.clientFor(record)
                 val sessions = client.sessionList(null, 50)
                 val health = client.health()
+                health.hub.avatar?.dataUrl?.let { container.secureStore.updateHubAvatar(hubId, it) }
                 val projects = runCatching { client.sessionWorkspaces().items }
                     .getOrElse { _state.value.projects }
                 _state.update {

@@ -18,9 +18,17 @@ data class ProtocolInfo(
 )
 
 @Serializable
+data class HubAvatar(
+    val version: String = "",
+    val dataUrl: String = "",
+)
+
+@Serializable
 data class HubIdentity(
     val deviceId: String = "",
     val name: String = "",
+    /** v2.4.0, optional: the computer's Windows account picture (data URL). */
+    val avatar: HubAvatar? = null,
 )
 
 @Serializable
@@ -229,6 +237,28 @@ data class QuestionAnswerItem(
     val id: String = "",
     val selected: List<String> = emptyList(),
     val custom: String? = null,
+)
+
+/** PROTOCOL v2.2: a desktop activity notification pulled by the phone. */
+@Serializable
+data class NotificationItem(
+    val seq: Long = 0,
+    val kind: String = "",
+    val title: String = "",
+    val body: String = "",
+    val sessionId: String? = null,
+    val createdAt: Long = 0,
+)
+
+@Serializable
+data class NotificationsResult(
+    val items: List<NotificationItem> = emptyList(),
+    val cursor: Long = 0,
+)
+
+@Serializable
+data class PendingQuestionsResult(
+    val items: List<PendingQuestion> = emptyList(),
 )
 
 @Serializable

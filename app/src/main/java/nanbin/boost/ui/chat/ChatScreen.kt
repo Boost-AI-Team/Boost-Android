@@ -7,8 +7,11 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +35,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -45,22 +49,27 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -77,6 +86,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import nanbin.boost.R
@@ -130,18 +144,124 @@ fun ChatScreen(
     val maxSwipePx = with(density) { 150.dp.toPx() }
     val swipeThresholdPx = with(density) { 72.dp.toPx() }
 
-    // Only follow the tail when the newest item changes. Loading older history
-    // prepends items and must keep the user's current reading position.
-    LaunchedEffect(displayItems.lastOrNull()?.key) {
-        if (displayItems.isNotEmpty()) listState.animateScrollToItem(displayItems.size - 1)
+    // ---------------------------------------------------------------------
+    // v2.4.0: follow the tail of the conversation.
+    //
+    // "followTail" means "stay pinned to the newest content". New messages and
+    // streaming deltas scroll the list down while it is true. As soon as the
+    // user drags the list upward it becomes false and incoming text no longer
+    // moves the viewport. Scrolling back to the bottom, sending a message or
+    // tapping the bottom-right button turns it back on.
+    // ---------------------------------------------------------------------
+    var followTail by remember { mutableStateOf(true) }
+    // True while one of our own scroll animations is running, so that our
+    // programmatic movement is never mistaken for a user scroll.
+    val autoScrolling = remember { mutableStateOf(false) }
+    val tailSignals = remember {
+        // replay = 1 so a screen that is composed with messages already present
+        // (rotation, returning to a retained screen) still scrolls to the tail.
+        MutableSharedFlow<Unit>(
+            replay = 1,
+            extraBufferCapacity = 1,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
     }
-    // When the keyboard opens and shrinks the list, keep the latest turn in
-    // view too (after the inset animation has made room).
+    val isDragged by listState.interactionSource.collectIsDraggedAsState()
+    val atBottom by remember { derivedStateOf { !listState.canScrollForward } }
+    // A signature of the newest content only. Prepending older history changes
+    // earlier items and must never move the user's reading position.
+    val tailStamp = remember(displayItems, state.runtime.pendingQuestions, state.approvals, state.outcomes) {
+        buildString {
+            append(displayItems.lastOrNull()?.tailStamp().orEmpty())
+            append('|').append(state.runtime.pendingQuestions.size)
+            append('|').append(state.runtime.pendingQuestions.lastOrNull()?.questionId.orEmpty())
+            append('|').append(state.approvals.size)
+            append('|').append(state.approvals.lastOrNull()?.approvalId.orEmpty())
+            append('|').append(state.outcomes.takeLast(3).joinToString(",") { it.approvalId })
+        }
+    }
+    val expectedItemCount = (if (state.hasMoreOlder) 1 else 0) + displayItems.size +
+        state.runtime.pendingQuestions.size + state.approvals.size + state.outcomes.takeLast(3).size
+    val latestCount by rememberUpdatedState(expectedItemCount)
+
+    // Every change of the newest content asks the single scroll consumer below
+    // to pin the viewport to the bottom. The consumer is never cancelled by a
+    // new delta (only conflated), so fast streaming cannot interrupt an
+    // in-flight follow animation.
+    LaunchedEffect(tailStamp) {
+        tailSignals.tryEmit(Unit)
+    }
+    LaunchedEffect(Unit) {
+        var sawItems = false
+        tailSignals.collect {
+            val count = latestCount
+            if (count <= 0 || !followTail) return@collect
+            val animate = sawItems
+            autoScrolling.value = true
+            try {
+                if (animate) {
+                    // The newest message is already on screen; just move to the
+                    // true bottom. This keeps a tall streaming answer pinned.
+                    var guard = 0
+                    while (listState.canScrollForward && guard++ < 64) {
+                        try {
+                            listState.animateScrollBy(20_000f, animationSpec = tween(180))
+                        } catch (e: CancellationException) {
+                            // A user drag/fling takes priority over the follow animation.
+                            // Only swallow that case: our own coroutine being cancelled
+                            // (leaving the screen) must still propagate.
+                            if (!currentCoroutineContext().isActive) throw e
+                            break
+                        }
+                    }
+                } else {
+                    // First load (or first message): jump straight to the end.
+                    listState.scrollToItem(count - 1)
+                    var guard = 0
+                    while (listState.canScrollForward && guard++ < 64) listState.scrollBy(100_000f)
+                }
+                sawItems = true
+            } finally {
+                autoScrolling.value = false
+            }
+        }
+    }
+
+    // A drag always means "I want to read here": stop following immediately.
+    var userDragged by remember { mutableStateOf(false) }
+    LaunchedEffect(isDragged) {
+        if (isDragged) {
+            userDragged = true
+            followTail = false
+        }
+    }
+    // When a user scroll settles at the bottom again, following resumes. Our
+    // own animations never change followTail and never cancel it mid-stream.
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            Triple(listState.isScrollInProgress, listState.canScrollForward, autoScrolling.value)
+        }.collect { (scrolling, canForward, auto) ->
+            if (scrolling) {
+                // Non-drag scrolling (mouse wheel, accessibility, ...) that moves
+                // away from the bottom is the user reading history too.
+                if (!auto && canForward) followTail = false
+            } else if (!auto) {
+                if (userDragged) {
+                    followTail = !canForward
+                    userDragged = false
+                } else if (!canForward) {
+                    followTail = true
+                }
+            }
+        }
+    }
+
+    // Keyboard opening shrinks the viewport: keep the latest turn in view, but
+    // only while the user is still following the conversation.
     LaunchedEffect(imeVisible) {
-        if (imeVisible && displayItems.isNotEmpty()) {
+        if (imeVisible && followTail) {
             delay(180)
-            val itemCount = displayItems.size + state.runtime.pendingQuestions.size + state.approvals.size + state.outcomes.takeLast(3).size
-            if (itemCount > 0) listState.animateScrollToItem(itemCount - 1)
+            tailSignals.tryEmit(Unit)
         }
     }
     LaunchedEffect(showModelSheet) {
@@ -192,12 +312,6 @@ fun ChatScreen(
                             contentDescription = "工作区",
                         )
                     }
-                    IconButton(onClick = { viewModel.cancelTurn() }) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_stop),
-                            contentDescription = "停止",
-                        )
-                    }
                 },
             )
         },
@@ -233,9 +347,14 @@ fun ChatScreen(
                 }
             }
 
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -300,11 +419,56 @@ fun ChatScreen(
                 }
             }
 
+            // v2.4.0: bottom-right "jump to the bottom and follow" button. It is
+            // only shown while there is newer content below the viewport.
+            if (!atBottom && expectedItemCount > 0) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        followTail = true
+                        scope.launch {
+                            autoScrolling.value = true
+                            try {
+                                val count = latestCount
+                                if (count > 0) {
+                                    listState.animateScrollToItem(count - 1)
+                                    var guard = 0
+                                    while (listState.canScrollForward && guard++ < 64) {
+                                        listState.animateScrollBy(20_000f, animationSpec = tween(180))
+                                    }
+                                }
+                            } finally {
+                                autoScrolling.value = false
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 16.dp),
+                    shape = CircleShape,
+                    containerColor = scheme.surfaceContainerHigh,
+                    contentColor = scheme.primary,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_arrow_down),
+                        contentDescription = "回到底部并跟随对话",
+                    )
+                }
+            }
+            }
+
             Composer(
                 value = state.input,
                 sending = state.sending,
+                // v2.4.0: the stop button lives next to Send and only exists
+                // while a turn is actually running.
+                running = state.runtime.running,
                 onChange = { viewModel.setInput(it) },
-                onSend = { viewModel.send(state.input) },
+                onSend = {
+                    // Sending is an explicit request to look at the newest turn.
+                    followTail = true
+                    viewModel.send(state.input)
+                },
+                onStop = { viewModel.cancelTurn() },
             )
         }
     }
@@ -923,8 +1087,10 @@ private fun ApprovalCard(
 private fun Composer(
     value: String,
     sending: Boolean,
+    running: Boolean,
     onChange: (String) -> Unit,
     onSend: () -> Unit,
+    onStop: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     Surface(color = scheme.surfaceContainerLow) {
@@ -949,6 +1115,21 @@ private fun Composer(
                 ),
             )
             Spacer(Modifier.width(10.dp))
+            if (running) {
+                // v2.4.1: stop the running turn from here, left of Send. It is
+                // not rendered at all when no turn is in progress.
+                FilledIconButton(
+                    onClick = onStop,
+                    modifier = Modifier.size(48.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = scheme.errorContainer,
+                        contentColor = scheme.onErrorContainer,
+                    ),
+                ) {
+                    Icon(painter = painterResource(R.drawable.ic_stop), contentDescription = "停止")
+                }
+                Spacer(Modifier.width(8.dp))
+            }
             if (sending) {
                 Box(
                     Modifier.size(48.dp),
@@ -976,6 +1157,25 @@ private fun chatItemKey(item: ChatItem): String = when (item) {
     is ChatItem.Draft -> "draft-" + item.attemptId
     is ChatItem.ToolCall -> "call-" + item.callId
     is ChatItem.ToolResult -> "result-" + item.callId
+}
+
+/**
+ * v2.4.0: how much visible content an item has. Used only as a follow-tail
+ * trigger so streaming text growth counts as "new content" even though the
+ * item's LazyColumn key does not change.
+ */
+private fun ChatItem.contentLength(): Int = when (this) {
+    is ChatItem.User -> text.length
+    is ChatItem.Assistant -> text.length + (reasoning?.length ?: 0)
+    is ChatItem.Draft -> text.length + reasoning.length
+    is ChatItem.ToolCall -> arguments.length
+    is ChatItem.ToolResult -> text.length
+}
+
+private fun ChatDisplayItem.tailStamp(): String = when (this) {
+    is ChatDisplayItem.Single -> key + ":" + item.contentLength()
+    is ChatDisplayItem.Details -> key + ":" + running + ":" +
+        items.joinToString(",") { chatItemKey(it) + ":" + it.contentLength() }
 }
 
 /** PROTOCOL 10.10: the connection state indicator. */

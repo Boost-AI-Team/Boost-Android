@@ -1,11 +1,14 @@
 package nanbin.boost.ui.components
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,14 +33,21 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import nanbin.boost.R
 import nanbin.boost.ui.theme.BoostMotion
 
@@ -306,4 +316,46 @@ fun NameAvatar(
             color = MaterialTheme.colorScheme.onPrimaryContainer,
         )
     }
+}
+
+/**
+ * v2.4.0: the avatar of a paired computer. Shows the Windows account picture
+ * the computer reported (data URL), and falls back to the name initial while
+ * it loads, when the host has no picture, or when the data is unusable.
+ */
+@Composable
+fun HubAvatar(
+    name: String,
+    avatarDataUrl: String?,
+    modifier: Modifier = Modifier,
+    size: Dp = 40.dp,
+) {
+    val picture by produceState<ImageBitmap?>(initialValue = null, avatarDataUrl) {
+        value = if (avatarDataUrl.isNullOrBlank()) null else withContext(Dispatchers.IO) {
+            decodeAvatarDataUrl(avatarDataUrl)
+        }
+    }
+    val bitmap = picture
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = name + " 的头像",
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(MaterialTheme.shapes.medium),
+        )
+    } else {
+        NameAvatar(name, modifier, size)
+    }
+}
+
+private fun decodeAvatarDataUrl(dataUrl: String): ImageBitmap? {
+    if (!dataUrl.startsWith("data:image/")) return null
+    val comma = dataUrl.indexOf(',')
+    if (comma < 0) return null
+    return runCatching {
+        val bytes = Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    }.getOrNull()
 }

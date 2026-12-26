@@ -1,9 +1,11 @@
 package nanbin.boost.ui
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,7 +25,11 @@ import nanbin.boost.ui.settings.SettingsScreen
 import nanbin.boost.ui.workspace.WorkspaceScreen
 
 @Composable
-fun BoostApp() {
+fun BoostApp(
+    externalFileUri: Uri? = null,
+    externalFileToken: Long = 0L,
+    onExternalFileConsumed: () -> Unit = {},
+) {
     val navController = rememberNavController()
     val context = LocalContext.current
     var phoneFileUri by remember { mutableStateOf<Uri?>(null) }
@@ -31,6 +37,14 @@ fun BoostApp() {
         if (uri != null) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             phoneFileUri = uri
+        }
+    }
+    // A file opened from the system file manager ("Open with Boost") or shared
+    // to Boost enters the same send flow as the in-app file picker.
+    LaunchedEffect(externalFileToken) {
+        if (externalFileUri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(externalFileUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            phoneFileUri = externalFileUri
         }
     }
 
@@ -106,7 +120,13 @@ fun BoostApp() {
             WorkspaceScreen(hubId = hubId, onBack = { navController.popBackStack() })
         }
     }
-    DirectFileHost(phoneFileUri = phoneFileUri, onPhoneFileConsumed = { phoneFileUri = null })
+    DirectFileHost(
+        phoneFileUri = phoneFileUri,
+        onPhoneFileConsumed = {
+            phoneFileUri = null
+            if (externalFileUri != null) onExternalFileConsumed()
+        },
+    )
 }
 
 object Routes {

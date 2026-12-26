@@ -22,6 +22,8 @@ data class HubRecord(
     val scheme: String = "http",
     val token: String = "",
     val pairedAt: Long = 0L,
+    /** v2.4.0: the paired computer's system avatar (data URL), empty when it has none. */
+    val avatar: String = "",
 )
 
 class SecureStore(context: Context) {
@@ -71,6 +73,19 @@ class SecureStore(context: Context) {
         prefs.edit().remove(key(hubId)).apply()
     }
 
+    /**
+     * v2.4.0: remember the system avatar reported by the computer's health RPC.
+     * Returns true when the stored copy changed. A missing/empty value keeps the
+     * previous picture (an older host simply does not send one).
+     */
+    fun updateHubAvatar(hubId: String, avatarDataUrl: String): Boolean {
+        val record = hub(hubId) ?: return false
+        if (avatarDataUrl.isEmpty() || avatarDataUrl == record.avatar) return false
+        if (!avatarDataUrl.startsWith("data:image/") || avatarDataUrl.length > MAX_AVATAR_CHARS) return false
+        saveHub(record.copy(avatar = avatarDataUrl))
+        return true
+    }
+
     fun setDisplayName(name: String) {
         prefs.edit().putString(KEY_DISPLAY_NAME, name).apply()
     }
@@ -83,5 +98,6 @@ class SecureStore(context: Context) {
         private const val KEY_PREFIX = "hub:"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_DISPLAY_NAME = "display_name"
+        private const val MAX_AVATAR_CHARS = 1_000_000
     }
 }

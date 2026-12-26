@@ -43,7 +43,11 @@ class WorkspaceViewModel(
         val total: Long,
         val error: String?,
         val upload: Boolean,
+        val speedBytesPerSec: Double = 0.0,
     )
+
+    /** Last observed (bytes, timeMs) per transfer, used to derive the live transfer speed. */
+    private val transferSamples = mutableMapOf<String, Pair<Long, Long>>()
 
     data class UiState(
         val roots: List<WorkspaceRoot> = emptyList(),
@@ -225,6 +229,15 @@ class WorkspaceViewModel(
     }
 
     fun refreshTransfers() {
+        val now = System.currentTimeMillis()
+        fun speedFor(localId: String, done: Long): Double {
+            val previous = transferSamples[localId]
+            transferSamples[localId] = done to now
+            if (previous == null) return 0.0
+            val seconds = (now - previous.second) / 1000.0
+            if (seconds <= 0.0) return 0.0
+            return (done - previous.first).coerceAtLeast(0L) / seconds
+        }
         val downloads = container.transferStore.downloads(hubId).map {
             TransferRow(
                 localId = it.localId,
@@ -234,6 +247,7 @@ class WorkspaceViewModel(
                 total = it.totalBytes ?: 0,
                 error = it.lastErrorCode,
                 upload = false,
+                speedBytesPerSec = speedFor(it.localId, it.bytesCommitted),
             )
         }
         val uploads = container.transferStore.uploads(hubId).map {
@@ -245,6 +259,7 @@ class WorkspaceViewModel(
                 total = it.size,
                 error = it.lastErrorCode,
                 upload = true,
+                speedBytesPerSec = speedFor(it.localId, it.confirmedOffset),
             )
         }
         _state.update { it.copy(transfers = uploads + downloads) }

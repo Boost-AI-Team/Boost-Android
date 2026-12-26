@@ -14,8 +14,8 @@ android {
         applicationId = "nanbin.boost"
         minSdk = 28
         targetSdk = 37
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 6
+        versionName = "2.4.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -22,6 +22,8 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
 
     data class UiState(
         val hubs: List<HubRecord> = emptyList(),
+        /** v2.4.0: hubId → reachable right now (last health probe). Absent = not connected yet. */
+        val connected: Map<String, Boolean> = emptyMap(),
         val refreshing: Boolean = false,
         val error: String? = null,
         val notice: String? = null,
@@ -33,11 +35,19 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
     init {
         refreshHubs()
         // v1.2: the other side (DSH) can revoke this pairing at any time. While
-        // the app is open, verify paired hubs and drop records revoked remotely.
+        // the app is open, probe paired hubs: drop revoked records and keep the
+        // connected / disconnected badge (v2.4.0) up to date.
         viewModelScope.launch {
             while (isActive) {
+                val probe = probeHubs()
+                _state.update { s ->
+                    s.copy(
+                        hubs = container.secureStore.hubs(),
+                        connected = probe.connected,
+                        notice = if (probe.revoked > 0) "检测到电脑端已解除配对，本地记录已同步清除" else s.notice,
+                    )
+                }
                 delay(4_000)
-                syncRemoteRevocations()
             }
         }
     }
@@ -51,54 +61,22 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         if (_state.value.refreshing) return
         _state.update { it.copy(refreshing = true, error = null, notice = null, hubs = container.secureStore.hubs()) }
         viewModelScope.launch {
-            val revoked = syncRemoteRevocations(updateState = false)
+            val probe = probeHubs()
             _state.update {
+                val hubs = container.secureStore.hubs()
+                val online = hubs.count { hub -> probe.connected[hub.hubId] == true }
                 it.copy(
                     refreshing = false,
-                    hubs = container.secureStore.hubs(),
+                    hubs = hubs,
+                    connected = probe.connected,
                     notice = when {
-                        revoked > 0 -> "已刷新：发现 $revoked 台电脑已解除配对并同步移除"
-                        it.hubs.isEmpty() -> "已刷新：还没有配对的电脑"
-                        else -> "已刷新：${it.hubs.size} 台已配对的电脑"
+                        probe.revoked > 0 -> "已刷新：发现 ${probe.revoked} 台电脑已解除配对并同步移除"
+                        hubs.isEmpty() -> "已刷新：还没有配对的电脑"
+                        online == hubs.size -> "已刷新：${hubs.size} 台电脑已连接"
+                        online == 0 -> "已刷新：${hubs.size} 台电脑未连接"
+                        else -> "已刷新：$online/${hubs.size} 台电脑已连接"
                     },
                 )
-            }
-        }
-    }
-
-    /**
-     * A hub that answers with a different identity is not the paired computer.
-     * A temporary network problem never drops the pairing: only an invalid
-     * token or a foreign identity does (PROTOCOL 9.2).
-     */
-    fun verify(hubId: String) {
-        viewModelScope.launch {
-            val record = container.secureStore.hub(hubId)
-            if (record == null) {
-                _state.update { it.copy(notice = "配对记录不存在") }
-                return@launch
-            }
-            try {
-                val health = container.clientFor(record).health()
-                if (health.hub.deviceId != record.hubId) {
-                    container.secureStore.removeHub(hubId)
-                    _state.update {
-                        it.copy(hubs = container.secureStore.hubs(), notice = "该地址不是已配对的电脑，配对已清除")
-                    }
-                } else {
-                    _state.update { it.copy(notice = "连接正常：" + health.hub.name) }
-                }
-            } catch (e: BoostException) {
-                if (e.authInvalid) {
-                    container.secureStore.removeHub(hubId)
-                    _state.update {
-                        it.copy(hubs = container.secureStore.hubs(), notice = "配对已失效，请重新扫码")
-                    }
-                } else {
-                    _state.update { it.copy(notice = "暂时连不上：" + e.message) }
-                }
-            } catch (e: Exception) {
-                _state.update { it.copy(notice = "暂时连不上：" + (e.message ?: "网络错误")) }
             }
         }
     }
@@ -137,8 +115,17 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    private suspend fun syncRemoteRevocations(updateState: Boolean = true): Int {
+    private data class ProbeResult(val connected: Map<String, Boolean>, val revoked: Int)
+
+    /**
+     * A hub that answers with a different identity is not the paired computer.
+     * A temporary network problem never drops the pairing: only an invalid
+     * token or a foreign identity does (PROTOCOL 9.2). v2.4.0 also picks up
+     * the computer's system avatar from the health response and stores it.
+     */
+    private suspend fun probeHubs(): ProbeResult {
         var revoked = 0
+        val connected = LinkedHashMap<String, Boolean>()
         for (record in container.secureStore.hubs()) {
             try {
                 val health = container.clientFor(record).health()
@@ -146,26 +133,24 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
                     container.secureStore.removeHub(record.hubId)
                     container.eventsStore.clearHub(record.hubId)
                     revoked++
+                } else {
+                    connected[record.hubId] = true
+                    health.hub.avatar?.dataUrl?.let { container.secureStore.updateHubAvatar(record.hubId, it) }
                 }
             } catch (e: BoostException) {
                 if (e.authInvalid) {
                     container.secureStore.removeHub(record.hubId)
                     container.eventsStore.clearHub(record.hubId)
                     revoked++
+                } else {
+                    connected[record.hubId] = false
                 }
             } catch (_: Exception) {
-                // Network unavailable: keep the pairing and try again next tick.
+                // Network unavailable: keep the pairing, show 未连接 and try again next tick.
+                connected[record.hubId] = false
             }
         }
-        if (revoked > 0 && updateState) {
-            _state.update {
-                it.copy(
-                    hubs = container.secureStore.hubs(),
-                    notice = "检测到电脑端已解除配对，本地记录已同步清除",
-                )
-            }
-        }
-        return revoked
+        return ProbeResult(connected, revoked)
     }
 
     companion object {

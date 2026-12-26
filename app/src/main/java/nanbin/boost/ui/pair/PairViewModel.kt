@@ -399,6 +399,8 @@ class PairViewModel(private val container: AppContainer) : ViewModel() {
             container.secureStore.removeHub(hubId)
             throw BoostException(ErrorCodes.CLIENT_PROTOCOL_ERROR, "该地址不是刚才配对的电脑，请重新扫码或连接")
         }
+        // v2.4.0: remember the computer's system avatar for the home card.
+        health.hub.avatar?.dataUrl?.let { container.secureStore.updateHubAvatar(hubId, it) }
         // PROTOCOL 6.4.3: clear the pairing ticket's temporary token buffer. The
         // permanent token is already stored and identity-checked; an ack failure
         // must not turn a successful pairing into a failure.

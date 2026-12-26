@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -65,7 +66,25 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit { it[KEY_FILE_KEEP_DIRECTORY] = value }
     }
 
+    /** Whether the phone posts system notifications for desktop activity (default on). */
+    val notificationsEnabledFlow: Flow<Boolean> = context.dataStore.data.map { it[KEY_NOTIFICATIONS_ENABLED] ?: true }
+
+    suspend fun notificationsEnabled(): Boolean = context.dataStore.data.first()[KEY_NOTIFICATIONS_ENABLED] ?: true
+
+    suspend fun setNotificationsEnabled(value: Boolean) {
+        context.dataStore.edit { it[KEY_NOTIFICATIONS_ENABLED] = value }
+    }
+
+    /** Cursor of the last pulled notification for one hub; -1 = never pulled (bootstrap only). */
+    suspend fun notificationCursor(hubId: String): Long =
+        context.dataStore.data.first()[longPreferencesKey("notif_cursor_" + hubId)] ?: -1L
+
+    suspend fun setNotificationCursor(hubId: String, cursor: Long) {
+        context.dataStore.edit { it[longPreferencesKey("notif_cursor_" + hubId)] = cursor }
+    }
+
     private companion object {
+        val KEY_NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
         val KEY_LAST_HUB = stringPreferencesKey("last_hub_id")
         val KEY_DEVICE_NAME = stringPreferencesKey("device_name")
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")

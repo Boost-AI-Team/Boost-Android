@@ -33,7 +33,6 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,8 +54,8 @@ import nanbin.boost.security.HubRecord
 import nanbin.boost.ui.components.BoostTopBar
 import nanbin.boost.ui.components.ChipTone
 import nanbin.boost.ui.components.EmptyState
+import nanbin.boost.ui.components.HubAvatar
 import nanbin.boost.ui.components.MessageBanner
-import nanbin.boost.ui.components.NameAvatar
 import nanbin.boost.ui.components.SectionTitle
 import nanbin.boost.ui.components.StatusChip
 import nanbin.boost.ui.theme.BoostMotion
@@ -165,8 +164,8 @@ fun HomeScreen(
             items(state.hubs, key = { it.hubId }) { hub ->
                 HubCard(
                     hub = hub,
+                    connected = state.connected[hub.hubId] == true,
                     onOpen = { onOpenHub(hub.hubId) },
-                    onVerify = { viewModel.verify(hub.hubId) },
                     onRemove = { pendingUnpair.value = hub },
                     modifier = Modifier.animateItem(),
                 )
@@ -289,8 +288,8 @@ private fun AddDeviceMenu(
 @Composable
 private fun HubCard(
     hub: HubRecord,
+    connected: Boolean,
     onOpen: () -> Unit,
-    onVerify: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -302,7 +301,10 @@ private fun HubCard(
                 .padding(start = 16.dp, end = 16.dp, top = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            NameAvatar(hub.hubName)
+            HubAvatar(
+                name = hub.hubName.ifBlank { hub.hubId },
+                avatarDataUrl = hub.avatar,
+            )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -316,7 +318,13 @@ private fun HubCard(
                     color = scheme.onSurfaceVariant,
                 )
             }
-            StatusChip("已配对", tone = ChipTone.Primary)
+            // v2.4.0: a paired computer only shows whether it is reachable now;
+            // the old "已配对" chip and "检查连接" button are gone.
+            StatusChip(
+                text = if (connected) "已连接" else "未连接",
+                tone = if (connected) ChipTone.Primary else ChipTone.Neutral,
+                pulsing = connected,
+            )
         }
         FlowRow(
             modifier = Modifier
@@ -325,7 +333,6 @@ private fun HubCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Button(onClick = onOpen) { Text("打开") }
-            OutlinedButton(onClick = onVerify) { Text("检查连接") }
             TextButton(onClick = onRemove) { Text("解除配对") }
         }
     }

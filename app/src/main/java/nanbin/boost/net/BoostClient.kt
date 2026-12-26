@@ -24,6 +24,8 @@ import nanbin.boost.protocol.QueueResult
 import nanbin.boost.protocol.UpdateQueueResult
 import nanbin.boost.protocol.QuestionAnswerItem
 import nanbin.boost.protocol.AnswerQuestionResult
+import nanbin.boost.protocol.PendingQuestionsResult
+import nanbin.boost.protocol.NotificationsResult
 import nanbin.boost.protocol.FileOfferResult
 import nanbin.boost.protocol.FileOfferListResult
 import nanbin.boost.protocol.AcceptFileOfferResult
@@ -128,6 +130,22 @@ class BoostClient(
             })
         },
         AnswerQuestionResult.serializer(),
+        token,
+    )
+
+    /** PROTOCOL v2.2: every agent question still answerable on this phone, across sessions. */
+    suspend fun pendingQuestions(): PendingQuestionsResult = http.rpc(
+        METHOD_QUESTIONS_PENDING,
+        buildJsonObject {},
+        PendingQuestionsResult.serializer(),
+        token,
+    )
+
+    /** PROTOCOL v2.2: pull desktop notifications newer than the last cursor (null = bootstrap only). */
+    suspend fun pullNotifications(afterSeq: Long?): NotificationsResult = http.rpc(
+        METHOD_NOTIFICATIONS_PULL,
+        buildJsonObject { if (afterSeq != null) put("afterSeq", afterSeq) },
+        NotificationsResult.serializer(),
         token,
     )
 
@@ -431,6 +449,8 @@ class BoostClient(
         const val METHOD_SESSION_QUEUE = "session.queue"
         const val METHOD_SESSION_UPDATE_QUEUE = "session.updateQueue"
         const val METHOD_SESSION_ANSWER_QUESTION = "session.answerQuestion"
+        const val METHOD_QUESTIONS_PENDING = "questions.pending"
+        const val METHOD_NOTIFICATIONS_PULL = "notifications.pull"
         const val METHOD_FILE_OFFER = "file.offer"
         const val METHOD_FILE_OFFERS = "file.offers"
         const val METHOD_FILE_OFFER_STATUS = "file.offerStatus"
